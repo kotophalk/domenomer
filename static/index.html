@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Доменомер — массовая проверка Ahrefs Domain Rating (DR)</title>
-  <meta name="description" content="Бесплатная массовая проверка Ahrefs Domain Rating (DR) для списка доменов: вставьте список — получите таблицу с DR, фильтром, сортировкой и экспортом в CSV.">
+  <title>Доменомер — массовая проверка Ahrefs Domain Rating: DR4 и DR3</title>
+  <meta name="description" content="Бесплатная массовая проверка Ahrefs Domain Rating для списка доменов: новый DR4 и прежний DR3 рядом, разница по каждому домену, фильтр, сортировка и экспорт в CSV.">
   <link rel="canonical" href="https://domenomer.ru/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Доменомер">
-  <meta property="og:title" content="Доменомер — массовая проверка Ahrefs DR">
-  <meta property="og:description" content="Бесплатная проверка Domain Rating для списка доменов с экспортом в CSV.">
+  <meta property="og:title" content="Доменомер — массовая проверка Ahrefs DR4 и DR3">
+  <meta property="og:description" content="Бесплатная проверка Domain Rating для списка доменов: DR4 и DR3 рядом, экспорт в CSV.">
   <meta property="og:url" content="https://domenomer.ru/">
   <meta property="og:locale" content="ru_RU">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -25,7 +25,7 @@
         <svg class="header-icon" viewBox="0 0 24 24" fill="none" stroke-width="4" stroke-linecap="round" aria-hidden="true"><path d="M5 20v-4M12 20V10" stroke="#64748B"/><path d="M19 20V4" stroke="#FF8D00"/></svg>
         Доменомер
       </h1>
-      <p class="header-subtitle">Массовая проверка Domain Rating (DR) по данным Ahrefs — бесплатно, до <span id="max-domains">200</span> доменов за раз</p>
+      <p class="header-subtitle">Массовая проверка Domain Rating по данным Ahrefs — новый DR4 и прежний DR3, бесплатно, до <span id="max-domains">200</span> доменов за раз</p>
     </div>
   </header>
 
@@ -58,6 +58,17 @@
           <span class="domain-count" id="domain-count"></span>
         </div>
       </div>
+
+      <fieldset class="version-picker" id="version-picker">
+        <legend>Версия DR</legend>
+        <div class="segmented">
+          <label><input type="radio" name="dr-version" value="compare" checked><span>DR3 и DR4</span></label>
+          <label><input type="radio" name="dr-version" value="dr4"><span>DR4</span></label>
+          <label><input type="radio" name="dr-version" value="dr3"><span>DR3</span></label>
+        </div>
+        <p class="version-hint">DR4 — новая версия рейтинга Ahrefs: поддомены оцениваются отдельно от основного домена, больше веса у ссылок с сайтов, у которых есть поисковый трафик. Ahrefs ещё не перевели на DR4 свой интерфейс, поэтому его значения пока предварительные. <a href="https://ahrefs.com/blog/domain-rating-dr4/" target="_blank" rel="noopener">Подробнее о DR4</a></p>
+        <p class="version-hint" id="version-cost">Сравнение — это два запроса к Ahrefs на домен, поэтому новый список проверяется вдвое дольше.</p>
+      </fieldset>
 
       <button class="btn-primary" id="check-btn">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -92,7 +103,7 @@
         <h2>Результаты</h2>
         <div class="results-actions">
           <div class="filter-group">
-            <label>DR от</label>
+            <label for="filter-min" id="filter-label">DR4 от</label>
             <input type="number" id="filter-min" min="0" max="100" placeholder="0">
             <label>до</label>
             <input type="number" id="filter-max" min="0" max="100" placeholder="100">
@@ -109,12 +120,14 @@
       </div>
 
       <div class="table-wrapper">
-        <table id="results-table">
+        <table id="results-table" data-mode="compare">
           <thead>
             <tr>
               <th class="col-num" data-sort="index">#</th>
               <th class="col-domain" data-sort="domain">Домен <span class="sort-icon"></span></th>
-              <th class="col-dr" data-sort="dr">DR <span class="sort-icon"></span></th>
+              <th class="col-dr col-dr3" data-sort="dr3">DR3 <span class="sort-icon"></span></th>
+              <th class="col-dr col-dr4" data-sort="dr4">DR4 <span class="sort-icon"></span></th>
+              <th class="col-dr col-delta" data-sort="delta" title="DR4 − DR3">Δ <span class="sort-icon"></span></th>
               <th class="col-status" data-sort="status">Статус <span class="sort-icon"></span></th>
             </tr>
           </thead>

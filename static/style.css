@@ -247,6 +247,95 @@ textarea::placeholder {
   color: var(--dr-mid);
 }
 
+/* Версия DR: сегментированный переключатель */
+
+.version-picker {
+  border: none;
+  margin: 0 0 20px;
+  padding: 0;
+  min-width: 0;
+}
+
+.version-picker legend {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.segmented label {
+  position: relative;
+  cursor: pointer;
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.segmented span {
+  display: block;
+  padding: 6px 14px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+  transition: all var(--transition);
+}
+
+.segmented label:hover span {
+  color: var(--text-primary);
+}
+
+.segmented input:checked + span {
+  color: #fff;
+  background: var(--accent);
+}
+
+.segmented input:focus-visible + span {
+  box-shadow: 0 0 0 3px var(--accent-glow-strong);
+}
+
+.version-picker:disabled .segmented {
+  opacity: 0.5;
+}
+
+.version-picker:disabled label {
+  cursor: not-allowed;
+}
+
+.version-hint {
+  margin-top: 10px;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.version-hint + .version-hint {
+  margin-top: 4px;
+}
+
+.version-hint a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.version-hint a:hover {
+  text-decoration: underline;
+}
+
 /* Buttons */
 
 .btn-primary {
@@ -535,6 +624,24 @@ th.sorted-desc .sort-icon::after {
 .col-dr {
   width: 80px;
 }
+
+/* Колонки по режиму: в «DR4» и «DR3» видна одна колонка DR, в сравнении — обе и Δ */
+#results-table[data-mode="dr4"] .col-dr3,
+#results-table[data-mode="dr3"] .col-dr4,
+#results-table:not([data-mode="compare"]) .col-delta {
+  display: none;
+}
+
+.delta {
+  font-weight: 700;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.delta-up { color: var(--dr-high); }
+.delta-down { color: var(--dr-low); }
+.delta-zero { color: var(--text-muted); }
 
 .col-rank {
   width: 130px;

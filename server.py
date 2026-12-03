@@ -73,6 +73,10 @@ PER_IP_CONCURRENCY = _env_int("PER_IP_CONCURRENCY", 6)
 MAX_DOMAINS = _env_int("MAX_DOMAINS", 200)
 # Кэш успешных ответов: секунд и записей (0 — выключить).
 CACHE_TTL = _env_int("CACHE_TTL", 86400)
+# Версии Domain Rating в бесплатном API Ahrefs (параметр version). Без version Ahrefs
+# отдаёт dr3 — так же ведёт себя и /api/dr, если фронтенд версию не прислал.
+DR_VERSIONS = ("dr3", "dr4")
+DR_DEFAULT_VERSION = "dr3"
 CACHE_MAX = _env_int("CACHE_MAX", 50000)
 # 1 — брать IP клиента из X-Forwarded-For / X-Real-IP (за reverse proxy).
 TRUST_PROXY = os.environ.get("TRUST_PROXY", "0") == "1"
@@ -309,9 +313,9 @@ cache = TTLCache(CACHE_TTL, CACHE_MAX)
 ip_guard = ConcurrencyGuard(PER_IP_CONCURRENCY)
 
 
-def fetch_upstream(target):
+def fetch_upstream(target, version=DR_DEFAULT_VERSION):
     """Запрос к Ahrefs. Возвращает (status, body_bytes, headers)."""
-    url = f"{AHREFS_API}?target={urllib.parse.quote(target)}&output=json"
+    url = f"{AHREFS_API}?target={urllib.parse.quote(target)}&version={version}&output=json"
     req = urllib.request.Request(url, headers={
         "User-Agent": "Domenomer/1.0 (+https://domenomer.ru)",
         "Accept": "application/json",
@@ -340,6 +344,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "max_domains": MAX_DOMAINS,
                 "upstream_rate_per_min": UPSTREAM_RATE_PER_MIN,
                 "cache_ttl": CACHE_TTL if cache.enabled else 0,
+                "dr_versions": list(DR_VERSIONS),
             })
         elif path == "/healthz":
             if API_KEY:
@@ -369,18 +374,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
         raw = qs.get("target", [""])[0]
         target = normalize_target(raw)
+        version = qs.get("version", [DR_DEFAULT_VERSION])[0].strip().lower() or DR_DEFAULT_VERSION
 
         if not target:
             self._json(400, {"error": "Некорректный домен"})
+            return
+        if version not in DR_VERSIONS:
+            self._json(400, {"error": "Некорректная версия DR: допустимы " + ", ".join(DR_VERSIONS)})
             return
         if not API_KEY:
             self._json(503, {"error": "Сервис не настроен: не задан AHREFS_API_KEY"})
             return
 
-        cached = cache.get(target)
+        key = f"{version}:{target}"
+        cached = cache.get(key)
         if cached is not None:
             self._raw(200, cached, "application/json", {"X-Cache": "HIT"})
-            log.info("%s %s 200 cache=HIT %dms", ip, target, (time.monotonic() - t0) * 1000)
+            log.info("%s %s %s 200 cache=HIT %dms", ip, target, version, (time.monotonic() - t0) * 1000)
             return
 
         if not ip_guard.acquire(ip):
@@ -398,7 +408,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
 
             try:
-                status, body, headers = fetch_upstream(target)
+                status, body, headers = fetch_upstream(target, version)
             except Exception as e:  # таймаут, DNS, сеть
                 self._json(502, {"error": f"Ahrefs недоступен: {e}"})
                 log.warning("%s %s 502 upstream error: %s", ip, target, e)
@@ -413,9 +423,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self._json(502, {"error": "Неожиданный ответ Ahrefs"})
                     log.warning("%s %s 502 bad upstream body: %r", ip, target, body[:200])
                     return
-                cache.set(target, body)
+                cache.set(key, body)
                 self._raw(200, body, "application/json", {"X-Cache": "MISS"})
-                log.info("%s %s 200 dr=%s cache=MISS %dms", ip, target, dr, waited)
+                log.info("%s %s %s 200 dr=%s cache=MISS %dms", ip, target, version, dr, waited)
                 return
 
             text = _ahrefs_error_text(body.decode("utf-8", errors="replace"))[:200]

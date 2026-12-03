@@ -24,6 +24,10 @@
 
   const filterMin = document.getElementById('filter-min');
   const filterMax = document.getElementById('filter-max');
+  const filterLabel = document.getElementById('filter-label');
+  const resultsTable = document.getElementById('results-table');
+  const versionPicker = document.getElementById('version-picker');
+  const versionCost = document.getElementById('version-cost');
 
   // --- Лимиты ---
   // Лимит Ahrefs (60 запросов/мин на ключ) держит сервер: он ставит запросы в общую
@@ -45,6 +49,18 @@
   let pausedUntil = 0;   // глобальная пауза очереди после 429 (timestamp)
   let pauseTimer = null; // таймер обратного отсчёта паузы в UI
   let abortController = null; // «Стоп»: обрывает запросы в полёте и сон воркеров
+
+  // --- Версии DR ---
+  // Режим: 'compare' (DR3 и DR4 рядом + Δ), 'dr4' или 'dr3'. Каждая версия — отдельный
+  // запрос к Ahrefs, поэтому сравнение вдвое дольше (если домена нет в серверном кэше).
+  const MODES = {
+    compare: { versions: ['dr3', 'dr4'], primary: 'dr4' },
+    dr4: { versions: ['dr4'], primary: 'dr4' },
+    dr3: { versions: ['dr3'], primary: 'dr3' },
+  };
+  const MODE_STORAGE_KEY = 'domenomer.drMode';
+  let viewMode = 'compare';   // что показывает таблица
+  let runVersions = [];       // какие версии запрашивал последний прогон
 
   // --- Helpers ---
 
@@ -80,6 +96,27 @@
 
   function uniqueDomains(domains) {
     return [...new Set(domains)];
+  }
+
+  function selectedMode() {
+    const checked = document.querySelector('input[name="dr-version"]:checked');
+    return checked && MODES[checked.value] ? checked.value : 'compare';
+  }
+
+  function versionLabel(v) {
+    return v.toUpperCase();
+  }
+
+  // Разница DR4 − DR3, без хвостов плавающей точки
+  function calcDelta(r) {
+    if (r.dr3 === null || r.dr4 === null) return null;
+    return Math.round((r.dr4 - r.dr3) * 10) / 10;
+  }
+
+  function formatDelta(delta) {
+    if (delta > 0) return `+${delta}`;
+    if (delta < 0) return `\u2212${Math.abs(delta)}`;
+    return '0';
   }
 
   function getDrClass(dr) {
@@ -130,8 +167,8 @@
 
   // --- API ---
 
-  async function fetchDR(domain, signal) {
-    const url = `${API_URL}?target=${encodeURIComponent(domain)}`;
+  async function fetchDR(domain, version, signal) {
+    const url = `${API_URL}?target=${encodeURIComponent(domain)}&version=${version}`;
     const response = await fetch(url, { signal });
 
     if (!response.ok) {
@@ -148,9 +185,7 @@
     }
 
     const data = await response.json();
-    return {
-      dr: data.domain_rating?.domain_rating ?? null,
-    };
+    return data.domain_rating?.domain_rating ?? null;
   }
 
   // --- Check flow ---
@@ -166,8 +201,15 @@
       domains.length = maxDomains; // остальные — следующим прогоном
     }
 
+    const mode = selectedMode();
+    const versions = MODES[mode].versions;
+    viewMode = mode;
+    runVersions = versions;
+    applyViewMode();
+
     isRunning = true;
     checkBtn.disabled = true;
+    versionPicker.disabled = true;
     stopBtn.disabled = false;
     stopBtn.classList.remove('hidden');
     results = [];
@@ -182,7 +224,9 @@
       results.push({
         index: i + 1,
         domain: domain,
-        dr: null,
+        dr3: null,
+        dr4: null,
+        delta: null,
         status: 'pending',
         error: null,
         retries: 0,
@@ -208,32 +252,42 @@
       }
     }
 
-    // При остановке возвращается, оставив r.status === 'pending'
-    async function checkOne(r) {
+    // Одна версия DR для домена. true — значение получено; false — ошибка
+    // (r.status = 'error') или остановка (r.status остаётся 'pending').
+    async function checkVersion(r, version) {
       for (let attempt = 0; ; attempt++) {
         await waitForSlot();
-        if (signal.aborted) return;
+        if (signal.aborted) return false;
         try {
-          const data = await fetchDR(r.domain, signal);
-          r.dr = data.dr;
-          r.status = 'ok';
-          return;
+          r[version] = await fetchDR(r.domain, version, signal);
+          return true;
         } catch (err) {
-          if (signal.aborted) return;
+          if (signal.aborted) return false;
           if (err.status === 429 && attempt < MAX_RETRIES) {
             const backoff = err.retryAfterMs != null
               ? Math.max(err.retryAfterMs, 1000)
               : Math.min(BACKOFF_BASE_MS * 2 ** attempt, BACKOFF_MAX_MS);
             pauseAll(backoff);
-            r.retries = attempt + 1;
+            r.retries++;
             renderTable();
             continue;
           }
           r.status = 'error';
-          r.error = (err.message || 'Неизвестная ошибка') + (attempt > 0 ? ` (повторов: ${attempt})` : '');
-          return;
+          r.error = (versions.length > 1 ? `${versionLabel(version)}: ` : '')
+            + (err.message || 'Неизвестная ошибка')
+            + (attempt > 0 ? ` (повторов: ${attempt})` : '');
+          return false;
         }
       }
+    }
+
+    // При остановке возвращается, оставив r.status === 'pending'
+    async function checkOne(r) {
+      for (const version of versions) {
+        if (!(await checkVersion(r, version))) return;
+      }
+      r.delta = calcDelta(r);
+      r.status = 'ok';
     }
 
     async function worker() {
@@ -262,6 +316,7 @@
     progressLabel.textContent = stopped ? 'Остановлено' : 'Готово!';
     isRunning = false;
     checkBtn.disabled = false;
+    versionPicker.disabled = false;
     stopBtn.classList.add('hidden');
     renderTable();
     renderSummary();
@@ -303,14 +358,34 @@
 
   // --- Rendering ---
 
+  // Колонки, подпись фильтра и подсказка о цене сравнения — под текущий режим
+  function applyViewMode() {
+    resultsTable.dataset.mode = viewMode;
+    filterLabel.textContent = `${versionLabel(MODES[viewMode].primary)} от`;
+    if (sortColumn && !isColumnVisible(sortColumn)) sortColumn = null;
+  }
+
+  function isColumnVisible(column) {
+    if (column === 'delta') return viewMode === 'compare';
+    if (column === 'dr3' || column === 'dr4') return MODES[viewMode].versions.includes(column);
+    return true;
+  }
+
+  function updateVersionCost() {
+    versionCost.classList.toggle('hidden', selectedMode() !== 'compare');
+  }
+
+  // Фильтр «от/до» — по основной версии режима (в сравнении — по DR4)
   function getFilteredResults() {
+    const key = MODES[viewMode].primary;
     const minDr = filterMin.value !== '' ? parseFloat(filterMin.value) : null;
     const maxDr = filterMax.value !== '' ? parseFloat(filterMax.value) : null;
 
     return results.filter(r => {
-      if (r.dr === null) return true; // always show errors/pending
-      if (minDr !== null && r.dr < minDr) return false;
-      if (maxDr !== null && r.dr > maxDr) return false;
+      const dr = r[key];
+      if (dr === null) return true; // always show errors/pending
+      if (minDr !== null && dr < minDr) return false;
+      if (maxDr !== null && dr > maxDr) return false;
       return true;
     });
   }
@@ -331,8 +406,11 @@
         case 'domain':
           va = a.domain; vb = b.domain;
           return dir * va.localeCompare(vb);
-        case 'dr':
-          va = a.dr ?? -1; vb = b.dr ?? -1;
+        case 'dr3':
+        case 'dr4':
+        case 'delta':
+          // пустые значения — в конец при сортировке по возрастанию
+          va = a[sortColumn] ?? -1000; vb = b[sortColumn] ?? -1000;
           break;
         case 'status':
           va = a.status; vb = b.status;
@@ -366,17 +444,30 @@
       const tdDomain = document.createElement('td');
       tdDomain.innerHTML = `<span class="domain-name">${escapeHtml(r.domain)}</span>`;
 
-      // DR
-      const tdDr = document.createElement('td');
-      if (r.status === 'pending') {
-        tdDr.innerHTML = '<span class="spinner"></span>';
-      } else if (r.dr !== null) {
-        const drClass = getDrClass(r.dr);
-        tdDr.innerHTML = `<span class="dr-badge ${drClass}">${r.dr}</span>`;
-      } else {
-        tdDr.textContent = '—';
-      }
+      // DR3, DR4 (лишняя колонка скрыта CSS по data-mode таблицы)
+      const drCells = ['dr3', 'dr4'].map(version => {
+        const td = document.createElement('td');
+        td.className = `col-dr col-${version}`;
+        const dr = r[version];
+        if (dr !== null) {
+          td.innerHTML = `<span class="dr-badge ${getDrClass(dr)}">${dr}</span>`;
+        } else if (r.status === 'pending' && runVersions.includes(version)) {
+          td.innerHTML = '<span class="spinner"></span>';
+        } else {
+          td.textContent = '—';
+        }
+        return td;
+      });
 
+      // Δ = DR4 − DR3
+      const tdDelta = document.createElement('td');
+      tdDelta.className = 'col-dr col-delta';
+      if (r.delta !== null) {
+        const cls = r.delta > 0 ? 'delta-up' : r.delta < 0 ? 'delta-down' : 'delta-zero';
+        tdDelta.innerHTML = `<span class="delta ${cls}">${formatDelta(r.delta)}</span>`;
+      } else {
+        tdDelta.textContent = '—';
+      }
 
 
       // Status
@@ -393,7 +484,7 @@
         tdStatus.innerHTML = '<span class="status-pending">⏳</span>';
       }
 
-      tr.append(tdNum, tdDomain, tdDr, tdStatus);
+      tr.append(tdNum, tdDomain, ...drCells, tdDelta, tdStatus);
       resultsBody.appendChild(tr);
     });
 
@@ -406,23 +497,45 @@
     });
   }
 
+  function average(values) {
+    return values.length > 0 ? (values.reduce((a, b) => a + b, 0) / values.length).toFixed(1) : '—';
+  }
+
   function renderSummary() {
     const total = results.length;
     const ok = results.filter(r => r.status === 'ok').length;
     const errors = results.filter(r => r.status === 'error').length;
     const skipped = results.filter(r => r.status === 'skipped').length;
-    const drValues = results.filter(r => r.dr !== null).map(r => r.dr);
-    const avgDr = drValues.length > 0 ? (drValues.reduce((a, b) => a + b, 0) / drValues.length).toFixed(1) : '—';
-    const maxDr = drValues.length > 0 ? Math.max(...drValues) : '—';
-    const minDr = drValues.length > 0 ? Math.min(...drValues) : '—';
+
+    let drStats;
+    if (viewMode === 'compare') {
+      const dr3 = results.filter(r => r.dr3 !== null).map(r => r.dr3);
+      const dr4 = results.filter(r => r.dr4 !== null).map(r => r.dr4);
+      const deltas = results.filter(r => r.delta !== null).map(r => r.delta);
+      const avgDelta = deltas.length > 0
+        ? formatDelta(Math.round(deltas.reduce((a, b) => a + b, 0) / deltas.length * 10) / 10)
+        : '—';
+      drStats = `
+      <span class="stat">Средний DR3 / DR4: <span class="stat-value">${average(dr3)} / ${average(dr4)}</span></span>
+      <span class="stat">Средняя Δ: <span class="stat-value">${avgDelta}</span></span>
+      <span class="stat">Вырос / упал: <span class="stat-value">${deltas.filter(d => d > 0).length} / ${deltas.filter(d => d < 0).length}</span></span>`;
+    } else {
+      const key = MODES[viewMode].primary;
+      const label = versionLabel(key);
+      const values = results.filter(r => r[key] !== null).map(r => r[key]);
+      const maxDr = values.length > 0 ? Math.max(...values) : '—';
+      const minDr = values.length > 0 ? Math.min(...values) : '—';
+      drStats = `
+      <span class="stat">Средний ${label}: <span class="stat-value">${average(values)}</span></span>
+      <span class="stat">Мин / Макс: <span class="stat-value">${minDr} / ${maxDr}</span></span>`;
+    }
 
     resultsSummary.innerHTML = `
       <span class="stat">Всего: <span class="stat-value">${total}</span></span>
       <span class="stat">Успешно: <span class="stat-value">${ok}</span></span>
       <span class="stat">Ошибок: <span class="stat-value">${errors}</span></span>
       ${skipped > 0 ? `<span class="stat">Не проверено: <span class="stat-value">${skipped}</span></span>` : ''}
-      <span class="stat">Средний DR: <span class="stat-value">${avgDr}</span></span>
-      <span class="stat">Мин / Макс: <span class="stat-value">${minDr} / ${maxDr}</span></span>
+      ${drStats}
     `;
   }
 
@@ -450,11 +563,14 @@
     const filtered = getFilteredResults();
     const sorted = getSortedResults(filtered);
 
-    const headers = ['#', 'Domain', 'DR', 'Status'];
+    const versions = MODES[viewMode].versions;
+    const compare = viewMode === 'compare';
+    const headers = ['#', 'Domain', ...versions.map(versionLabel), ...(compare ? ['Delta'] : []), 'Status'];
     const rows = sorted.map(r => [
       r.index,
       r.domain,
-      r.dr !== null ? r.dr : '',
+      ...versions.map(v => (r[v] !== null ? r[v] : '')),
+      ...(compare ? [r.delta !== null ? r.delta : ''] : []),
       r.status === 'ok' ? 'OK'
         : r.status === 'error' ? `Error: ${r.error || ''}`
         : r.status === 'skipped' ? 'Skipped'
@@ -471,7 +587,8 @@
 
     const a = document.createElement('a');
     a.href = url;
-    a.download = `dr-check-${new Date().toISOString().slice(0, 10)}.csv`;
+    const suffix = compare ? 'dr3-dr4' : viewMode;
+    a.download = `dr-check-${suffix}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
 
     URL.revokeObjectURL(url);
@@ -531,6 +648,20 @@
 
   exportBtn.addEventListener('click', exportCsv);
 
+  // Версия DR: запоминаем выбор; если данные последнего прогона это позволяют
+  // (например, из сравнения → только DR4), сразу перестраиваем таблицу без запросов.
+  versionPicker.addEventListener('change', () => {
+    const mode = selectedMode();
+    try { localStorage.setItem(MODE_STORAGE_KEY, mode); } catch (_) { /* приватный режим */ }
+    updateVersionCost();
+    if (!isRunning && results.length > 0 && MODES[mode].versions.every(v => runVersions.includes(v))) {
+      viewMode = mode;
+      applyViewMode();
+      renderTable();
+      renderSummary();
+    }
+  });
+
   // Keyboard shortcut: Ctrl+Enter to check
   domainsInput.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -540,6 +671,14 @@
   });
 
   // --- Init ---
+  try {
+    const saved = localStorage.getItem(MODE_STORAGE_KEY);
+    const input = saved && MODES[saved] && document.querySelector(`input[name="dr-version"][value="${saved}"]`);
+    if (input) input.checked = true;
+  } catch (_) { /* localStorage недоступен — остаётся режим по умолчанию */ }
+  viewMode = selectedMode();
+  applyViewMode();
+  updateVersionCost();
   loadLimits();
 
 })();

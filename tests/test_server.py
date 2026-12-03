@@ -22,6 +22,8 @@ os.environ["TRUST_PROXY"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import server  # noqa: E402
 
+REAL_FETCH_UPSTREAM = server.fetch_upstream  # в HttpTest подменяется, здесь — настоящая
+
 
 # --- чистые функции ---
 
@@ -183,9 +185,11 @@ class HttpTest(unittest.TestCase):
         server.cache = server.TTLCache(3600, 1000)
         server.ip_guard = server.ConcurrencyGuard(2)
         self.upstream_calls = []
+        self.upstream_versions = []
 
-        def fake_upstream(target):
+        def fake_upstream(target, version="dr3"):
             self.upstream_calls.append(target)
+            self.upstream_versions.append(version)
             return self.upstream_response(target)
 
         self.upstream_response = lambda t: (200, json.dumps(
@@ -258,6 +262,7 @@ class HttpTest(unittest.TestCase):
         code, body, _ = self.get("/api/limits")
         self.assertEqual(code, 200)
         self.assertEqual(json.loads(body)["max_domains"], server.MAX_DOMAINS)
+        self.assertEqual(json.loads(body)["dr_versions"], ["dr3", "dr4"])
         code, body, _ = self.get("/robots.txt")
         self.assertEqual(code, 200)
         self.assertIn(b"Disallow: /api/", body)
@@ -280,6 +285,47 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(h["X-Cache"], "HIT")
         self.assertEqual(self.upstream_calls, ["example.com"])  # апстрим дёрнули один раз
 
+    def test_dr_version_default_is_dr3(self):
+        code, _, _ = self.get("/api/dr?target=example.com")
+        self.assertEqual(code, 200)
+        self.assertEqual(self.upstream_versions, ["dr3"])
+
+    def test_dr_versions_cached_separately(self):
+        self.upstream_response = lambda t: (200, json.dumps(
+            {"domain_rating": {"domain_rating": 75.0 if self.upstream_versions[-1] == "dr4" else 91.0,
+                               "license": "x"}}).encode(), _headers())
+        drs = {}
+        for v in ("dr3", "dr4", "DR4"):
+            code, body, h = self.get(f"/api/dr?target=help.ahrefs.com&version={v}")
+            self.assertEqual(code, 200, v)
+            drs[v] = (json.loads(body)["domain_rating"]["domain_rating"], h["X-Cache"])
+        self.assertEqual(drs, {"dr3": (91.0, "MISS"), "dr4": (75.0, "MISS"), "DR4": (75.0, "HIT")})
+        self.assertEqual(self.upstream_versions, ["dr3", "dr4"])
+
+    def test_dr_bad_version(self):
+        code, body, _ = self.get("/api/dr?target=example.com&version=dr5")
+        self.assertEqual(code, 400)
+        self.assertIn("версия", json.loads(body)["error"])
+        self.assertEqual(self.upstream_calls, [])
+
+    def test_fetch_upstream_sends_version(self):
+        seen = {}
+
+        class Resp:
+            status = 200
+            headers = _headers()
+            def read(self): return b"{}"
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_urlopen(req, timeout):
+            seen["url"] = req.full_url
+            return Resp()
+        with mock.patch.object(server.urllib.request, "urlopen", fake_urlopen):
+            REAL_FETCH_UPSTREAM("example.com", "dr4")
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(seen["url"]).query)
+        self.assertEqual(q, {"target": ["example.com"], "version": ["dr4"], "output": ["json"]})
+
     def test_dr_idna_target_sent_as_punycode(self):
         code, _, _ = self.get("/api/dr?target=" + urllib.parse.quote("доменомер.рф"))
         self.assertEqual(code, 200)
@@ -297,7 +343,7 @@ class HttpTest(unittest.TestCase):
         code, body, _ = self.get("/api/dr?target=example.com")
         self.assertEqual(code, 401)
         self.assertEqual(json.loads(body)["error"], "Error: Unauthorized")
-        self.assertIsNone(server.cache.get("example.com"))  # ошибки не кэшируются
+        self.assertIsNone(server.cache.get("dr3:example.com"))  # ошибки не кэшируются
 
     def test_upstream_5xx_becomes_502(self):
         self.upstream_response = lambda t: (500, b"boom", _headers())
@@ -308,7 +354,7 @@ class HttpTest(unittest.TestCase):
         self.upstream_response = lambda t: (200, b'{"unexpected": 1}', _headers())
         code, _, _ = self.get("/api/dr?target=example.com")
         self.assertEqual(code, 502)
-        self.assertIsNone(server.cache.get("example.com"))
+        self.assertIsNone(server.cache.get("dr3:example.com"))
 
     def test_upstream_429_pauses_limiter_and_forwards_retry_after(self):
         self.upstream_response = lambda t: (429, b'["Error","Rate limit exceeded"]', _headers(Retry_After="3"))
